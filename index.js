@@ -244,6 +244,10 @@ module.exports = function ProxyMenu(mod) {
 	let premiumAvailable = false;
 	let currentChannel = 0;
 	let changeZoneEvent = null;
+	// mod.game is shared by all mods and Toolbox doesn't clean it on unload,
+	// so every listener added to it is kept here and removed in the destructor.
+	let gearWarningEvent = null;
+	const enterGameEvents = [];
 	let locationEvent = null;
 	let isDrop = false;
 	let curHp = 0;
@@ -319,7 +323,12 @@ module.exports = function ProxyMenu(mod) {
 		["unk3", "uint32"]
 	]);
 
-	mod.game.me.on("change_zone", () => {
+	function onEnterGame(fn) {
+		enterGameEvents.push(fn);
+		mod.game.on("enter_game", fn);
+	}
+
+	mod.game.me.on("change_zone", gearWarningEvent = () => {
 		if (mod.game.me.inDungeon) {
 			if (mod.game.inventory.findInEquipment(WhiskerIDs)) {
 				mod.setTimeout(() => {
@@ -489,7 +498,7 @@ module.exports = function ProxyMenu(mod) {
 	} catch (_) {}
 
 	if (mod.game && typeof mod.game.on === "function") {
-		mod.game.on("enter_game", () => {
+		onEnterGame(() => {
 			eventListParsed = false;
 			loadServerDungeons();
 			loadClientDungeonEvents();
@@ -1041,7 +1050,7 @@ module.exports = function ProxyMenu(mod) {
 
 	applyPersistedShops();
 	try {
-		mod.game.on("enter_game", () => {
+		onEnterGame(() => {
 			lastServerKey = null;
 			workingShop.clear();
 			seenShops.store.length = 0;
@@ -2314,5 +2323,10 @@ module.exports = function ProxyMenu(mod) {
 		if (changeZoneEvent) {
 			mod.game.me.off("change_zone", changeZoneEvent);
 		}
+		if (gearWarningEvent) {
+			mod.game.me.off("change_zone", gearWarningEvent);
+		}
+		enterGameEvents.forEach(fn => mod.game.off("enter_game", fn));
+		enterGameEvents.length = 0;
 	};
 };
