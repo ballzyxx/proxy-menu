@@ -816,13 +816,21 @@ module.exports = function ProxyMenu(mod) {
 		else spawnedNpcs.push(row);
 	}
 
+	// A shop that lists its own NPCs for a zone must only match those NPCs there.
+	// Matching by template alone picked unrelated Highwatch NPCs that share a template number
+	// with another zone's merchant, so the first tries were refused.
+	function zoneHasOpts(opts, huntingZoneId) {
+		const hz = Number(huntingZoneId);
+		return opts.some(o => o.huntingZoneId === hz);
+	}
+
 	function knownShopNpc(name, templateId, huntingZoneId) {
 		const tpl = Number(templateId);
 		const hz = Number(huntingZoneId);
 		if (!Number.isFinite(tpl)) return false;
 		const opts = npcOpts(name);
 		if (opts.some(o => o.templateId === tpl && o.huntingZoneId === hz)) return true;
-		if (REMOTE_HUB_ZONES.has(hz) && opts.some(o => o.templateId === tpl)) return true;
+		if (REMOTE_HUB_ZONES.has(hz) && !zoneHasOpts(opts, hz) && opts.some(o => o.templateId === tpl)) return true;
 		if (name === "store" && (tpl === 1103 || tpl === 1124)) return true;
 		if (name === "store" && tpl === 1001 && (hz === 63 || currentZoneId() === 63)) return true;
 		return false;
@@ -840,7 +848,7 @@ module.exports = function ProxyMenu(mod) {
 		const exact = opts.find(o => o.templateId === s.templateId && o.huntingZoneId === s.huntingZoneId);
 		if (exact) return exact._value;
 		const here = currentZoneId();
-		if (REMOTE_HUB_ZONES.has(here) || REMOTE_HUB_ZONES.has(s.huntingZoneId)) {
+		if ((REMOTE_HUB_ZONES.has(here) || REMOTE_HUB_ZONES.has(s.huntingZoneId)) && !zoneHasOpts(opts, s.huntingZoneId)) {
 			const byTpl = opts.find(o => o.templateId === s.templateId);
 			if (byTpl) return byTpl._value;
 		}
@@ -1067,7 +1075,7 @@ module.exports = function ProxyMenu(mod) {
 			if (!npc) return;
 			const opts = npcOpts(name);
 			let opt = opts.find(option => option.templateId === event.templateId && option.huntingZoneId === event.huntingZoneId);
-			if (!opt && REMOTE_HUB_ZONES.has(Number(event.huntingZoneId))) {
+			if (!opt && REMOTE_HUB_ZONES.has(Number(event.huntingZoneId)) && !zoneHasOpts(opts, event.huntingZoneId)) {
 				opt = opts.find(option => option.templateId === event.templateId);
 			}
 			if (!opt && name === "store" && (event.templateId === 1103 || event.templateId === 1124))
@@ -1076,7 +1084,23 @@ module.exports = function ProxyMenu(mod) {
 				(Number(event.huntingZoneId) === 63 || currentZoneId() === 63))
 				opt = { _value: 16063 };
 			if (opt) persistHubShop(name, event.gameId, opt._value, event.huntingZoneId);
+			else forgetWrongHubShop(name, event.gameId, opts, event.huntingZoneId);
 		});
+	}
+
+	// Older versions could save a Highwatch NPC that only shares a template number with this shop's
+	// NPC elsewhere (fstore was saved as the weaponsmith). When that NPC is seen again, drop it.
+	function forgetWrongHubShop(name, gameId, opts, huntingZoneId) {
+		if (!REMOTE_HUB_ZONES.has(Number(huntingZoneId)) || !zoneHasOpts(opts, huntingZoneId)) return;
+		const id = toEntityId(gameId);
+		const bag = shopBag();
+		const saved = bag && bag[name];
+		if (id == null || !saved || String(toEntityId(saved.gameId)) !== String(id)) return;
+		delete bag[name];
+		if (String(toEntityId(mod.settings.npc[name].gameId)) === String(id)) mod.settings.npc[name].gameId = null;
+		liveNpc.delete(name);
+		workingShop.delete(name);
+		try { if (typeof mod.saveSettings === "function") mod.saveSettings(); } catch (_) {}
 	}
 	try {
 		mod.hook("S_SPAWN_NPC", "*", onSpawnNpc);
@@ -1507,6 +1531,9 @@ module.exports = function ProxyMenu(mod) {
 		contractType = e.type;
 		if (Number(e.type) === 9 && lastShopSend && lastShopSend.token === shopChain) {
 			workingShop.set(lastShopSend.name, { target: lastShopSend.target, value: lastShopSend.value });
+			// Remember a Highwatch NPC the server accepted, so opening it from elsewhere uses that one.
+			const hubNpc = spawnedNpcs.find(s => String(s.gameId) === String(lastShopSend.target) && REMOTE_HUB_ZONES.has(s.huntingZoneId));
+			if (hubNpc) persistHubShop(lastShopSend.name, lastShopSend.target, lastShopSend.value, hubNpc.huntingZoneId);
 			shopChain++;
 		}
 		if (!debug) return;
