@@ -63,6 +63,10 @@ module.exports = function ProxyMenu(mod) {
 	const workingShop = new Map();
 	const seenShops = { store: [], sstore: [] };
 	const REMOTE_HUB_ZONES = new Set([183, 2800]);
+	// Shop types the server only opens for a named NPC that offers that shop:
+	// 9 merchant, 49 point store (Vanguard, Crystals, Guardian), 93 delivery (fishing).
+	// Banks (26), Bellicarium (50) and medal stores (20) open without one.
+	const NPC_BOUND_SHOP_TYPES = new Set([9, 49, 93]);
 	const CITY_ZONES = new Set([13, 58, 63, 72, 81, 84, 183, 2800]);
 	const QUEST_DIALOG_TYPES = new Set([0, 1, 2, 3, 4, 5, 43, 51, 53, 54, 55, 56, 63]);
 	const DIALOG_SHOP_BUTTON = { 9: "store" };
@@ -1033,7 +1037,7 @@ module.exports = function ProxyMenu(mod) {
 		}
 		let target = 0;
 		let value = Number(SHOP_DEFAULTS[name] || npc.value) || 0;
-		if (npc.type === 9) {
+		if (NPC_BOUND_SHOP_TYPES.has(Number(npc.type))) {
 			applyPersistedShops();
 			const saved = findSavedShop(name);
 			const savedId = toEntityId(saved && saved.gameId);
