@@ -633,20 +633,23 @@ module.exports = function ProxyMenu(mod) {
 	}
 
 	function findSavedShop(name) {
-		const bags = [];
+		// NPC ids belong to one server, so this server's saved NPC (hub or not) comes first.
+		// Another server's entry is only a last resort (Guardian used Agaia's NPC here).
 		const current = shopBag();
-		if (current) bags.push(current);
 		const all = mod.settings.shopByServer || {};
-		Object.keys(all).forEach(k => {
-			if (all[k] && all[k] !== current) bags.push(all[k]);
-		});
-		for (let i = 0; i < bags.length; i++) {
-			const e = bags[i][name];
-			if (e && e.hub && e.gameId && e.value) return e;
+		const others = Object.keys(all)
+			.filter(k => !k.startsWith("_") && all[k] && typeof all[k] === "object" && all[k] !== current)
+			.map(k => all[k]);
+		const usable = e => e && e.gameId && e.value;
+		const mine = current && current[name];
+		if (usable(mine)) return mine;
+		for (let i = 0; i < others.length; i++) {
+			const e = others[i][name];
+			if (usable(e) && e.hub) return e;
 		}
-		for (let i = 0; i < bags.length; i++) {
-			const e = bags[i][name];
-			if (e && e.gameId && e.value) return e;
+		for (let i = 0; i < others.length; i++) {
+			const e = others[i][name];
+			if (usable(e)) return e;
 		}
 		return null;
 	}

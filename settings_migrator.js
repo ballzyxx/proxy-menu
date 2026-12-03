@@ -290,7 +290,6 @@ const DefaultSettings = {
 			value: null,
 			gameId: null,
 			opts: [
-				{ templateId: 2013, huntingZoneId: 183, _value: 600 },
 				{ templateId: 1146, huntingZoneId: 63, _value: 600 }
 			]
 		},
