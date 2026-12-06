@@ -67,6 +67,31 @@ module.exports = function ProxyMenu(mod) {
 	// 9 merchant, 49 point store (Vanguard, Crystals, Guardian), 93 delivery (fishing).
 	// Banks (26), Bellicarium (50) and medal stores (20) open without one.
 	const NPC_BOUND_SHOP_TYPES = new Set([9, 49, 93]);
+	// The server answers every shop request with S_REPLY_REQUEST_CONTRACT. Only when it opens the
+	// shop does S_REQUEST_CONTRACT follow, within 1 ms. A refused NPC shop almost always means the
+	// saved NPC id is out of date: the server gives NPCs new ids when it restarts, and Proxy Menu
+	// only learns the new id when that NPC comes into view.
+	const SHOP_REPLY_WAIT_MS = 300;
+	const SHOP_WARN_GAP_MS = 3000;
+	const SHOP_LABELS = {
+		store: "Merchant",
+		sstore: "Specialty store",
+		ssstore: "Magic supplies",
+		vstore: "Peddler",
+		vng: "Vanguard",
+		vgc: "Crystals",
+		guard: "Guardian",
+		fishstore: "Fishing \"F\"",
+		boxfstore: "Fishing \"B\"",
+		acraft: "Alchemy",
+		scraft: "Smelting",
+		pcraft: "Processing",
+		ecraft: "Etching",
+		fstore: "Cooking",
+		jcraft: "Tailoring"
+	};
+	let shopCheck = null;
+	const shopWarnedAt = new Map();
 	const CITY_ZONES = new Set([13, 58, 63, 72, 81, 84, 183, 2800]);
 	const QUEST_DIALOG_TYPES = new Set([0, 1, 2, 3, 4, 5, 43, 51, 53, 54, 55, 56, 63]);
 	const DIALOG_SHOP_BUTTON = { 9: "store" };
@@ -633,25 +658,11 @@ module.exports = function ProxyMenu(mod) {
 	}
 
 	function findSavedShop(name) {
-		// NPC ids belong to one server, so this server's saved NPC (hub or not) comes first.
-		// Another server's entry is only a last resort (Guardian used Agaia's NPC here).
+		// NPC ids belong to one server and change when it restarts, so only this server's saved NPC
+		// is used. Another server's id never opens a shop here.
 		const current = shopBag();
-		const all = mod.settings.shopByServer || {};
-		const others = Object.keys(all)
-			.filter(k => !k.startsWith("_") && all[k] && typeof all[k] === "object" && all[k] !== current)
-			.map(k => all[k]);
-		const usable = e => e && e.gameId && e.value;
 		const mine = current && current[name];
-		if (usable(mine)) return mine;
-		for (let i = 0; i < others.length; i++) {
-			const e = others[i][name];
-			if (usable(e) && e.hub) return e;
-		}
-		for (let i = 0; i < others.length; i++) {
-			const e = others[i][name];
-			if (usable(e)) return e;
-		}
-		return null;
+		return mine && mine.gameId && mine.value ? mine : null;
 	}
 
 	function applyPersistedShops() {
@@ -1012,10 +1023,64 @@ module.exports = function ProxyMenu(mod) {
 		});
 	}
 
+	// Watch one shop click: `expected` requests will be sent (one per candidate NPC), `hadNpc` says
+	// whether any of them named an NPC. If every one is refused, say so in chat.
+	function startShopCheck(name, expected, hadNpc) {
+		clearShopCheck();
+		const npc = mod.settings.npc[name];
+		if (!npc || !NPC_BOUND_SHOP_TYPES.has(Number(npc.type))) return;
+		shopCheck = { name, type: Number(npc.type), expected: Math.max(1, expected), hadNpc: !!hadNpc, replies: 0, timer: null };
+	}
+
+	function clearShopCheck() {
+		if (shopCheck && shopCheck.timer) {
+			try { mod.clearTimeout(shopCheck.timer); } catch (_) {}
+		}
+		shopCheck = null;
+	}
+
+	function onShopReply(e) {
+		const check = shopCheck;
+		if (!check || Number(e.type) !== check.type) return;
+		check.replies++;
+		if (check.timer) {
+			try { mod.clearTimeout(check.timer); } catch (_) {}
+		}
+		// S_REQUEST_CONTRACT (the shop opening) clears the check before this runs.
+		check.timer = mod.setTimeout(() => {
+			check.timer = null;
+			if (shopCheck !== check || check.replies < check.expected) return;
+			shopCheck = null;
+			warnShopRefused(check.name, check.hadNpc);
+		}, SHOP_REPLY_WAIT_MS);
+	}
+
+	function shopPlace(name) {
+		const saved = (shopBag() || {})[name];
+		if (saved && saved.hub) return "Highwatch";
+		const zones = npcOpts(name).map(o => Number(o.huntingZoneId));
+		if (zones.some(z => REMOTE_HUB_ZONES.has(z))) return "Highwatch";
+		if (zones.includes(63)) return "Velika";
+		return null;
+	}
+
+	function warnShopRefused(name, hadNpc) {
+		const now = Date.now();
+		if (now - (shopWarnedAt.get(name) || 0) < SHOP_WARN_GAP_MS) return;
+		shopWarnedAt.set(name, now);
+		const label = SHOP_LABELS[name] || name;
+		const place = shopPlace(name);
+		const go = place ? `Go to ${place} once` : "Go near one of its NPCs once";
+		mod.command.message(hadNpc
+			? `${label} didn't open: the NPC saved for it is out of date (NPC ids change when the server restarts). ${go}; Proxy Menu saves the new NPC as soon as it comes into view.`
+			: `${label} didn't open: no NPC for this shop has been seen on this server yet. ${go}; Proxy Menu saves it as soon as it comes into view.`);
+	}
+
 	function openChainedShop(name) {
 		applyPersistedShops();
 		const token = ++shopChain;
 		const candidates = shopCandidates(name);
+		startShopCheck(name, candidates.length, candidates.length > 0);
 		const step = (index) => {
 			if (token !== shopChain) return;
 			if (index >= candidates.length) {
@@ -1060,6 +1125,7 @@ module.exports = function ProxyMenu(mod) {
 				}
 			}
 		}
+		startShopCheck(name, 1, !!target);
 		dispatchShopContract(name, target, value);
 	}
 
@@ -1070,6 +1136,7 @@ module.exports = function ProxyMenu(mod) {
 			workingShop.clear();
 			seenShops.store.length = 0;
 			seenShops.sstore.length = 0;
+			clearShopCheck();
 			shopChain++;
 			applyPersistedShops();
 		});
@@ -1128,6 +1195,7 @@ module.exports = function ProxyMenu(mod) {
 		spawnedNpcs.length = 0;
 		lastDialog = null;
 		clearPendingShop();
+		clearShopCheck();
 		shopChain++;
 	});
 
@@ -1533,9 +1601,14 @@ module.exports = function ProxyMenu(mod) {
 		}
 	});
 
+	try {
+		mod.hook("S_REPLY_REQUEST_CONTRACT", 1, onShopReply);
+	} catch (_) {}
+
 	mod.hook("S_REQUEST_CONTRACT", 1, e => {
 		contract = e.id;
 		contractType = e.type;
+		if (shopCheck && Number(e.type) === shopCheck.type) clearShopCheck();
 		if (Number(e.type) === 9 && lastShopSend && lastShopSend.token === shopChain) {
 			workingShop.set(lastShopSend.name, { target: lastShopSend.target, value: lastShopSend.value });
 			// Remember a Highwatch NPC the server accepted, so opening it from elsewhere uses that one.

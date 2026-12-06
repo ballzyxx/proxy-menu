@@ -1,6 +1,6 @@
 **The number of menu items depends on the installed modules.**
 
-If Merchant in the menu does nothing, talk to a city merchant and click **Shop** once so the menu can learn that NPC. After a server restart, visit merchants in Highwatch (Vanguard / forge), Velika (Freedom Plaza), and Castanica. Standing next to them is not enough — you need to open Shop.
+Shops such as Merchant, Vanguard, crafting and fishing open through an NPC that sells them. Proxy Menu saves that NPC as soon as it comes into view. The server gives NPCs new ids every time it restarts, so after a server restart, go to Highwatch once (Velika for the Peddler and Guardian). If one of these shops doesn't open, Proxy Menu says so in chat and where to go.
 
 Bank, guild bank, and wardrobe do not need a nearby NPC.
 
@@ -59,6 +59,10 @@ Partial control for these modules:
 
 10.12.24
 - Menu and chat messages are English only.
+
+06.12.26
+- When the server refuses a shop that needs an NPC, Proxy Menu now says so in chat and where to go to refresh that NPC. Before, nothing happened. The usual cause is a server restart, which gives every NPC a new id.
+- NPCs saved on other servers are no longer tried. They never open a shop on this one.
 
 ## Credits
 

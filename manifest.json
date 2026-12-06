@@ -1,11 +1,11 @@
 {
     "files": {
-        "README.md": "3cca60729e97b3911d6420c9719a282a3b7c2bea1ed82d63b8f8a151c4cccf4a",
+        "README.md": "67ad41d3d26fb5e58329aa8c261c9341b32a100bc47150fe5428aa2a9e0245a4",
         "S_DIALOG.def": "0f7aace07a5bb15a0a09350c828c015c7055b6154ccd367f886fb7fafac45802",
         "dungeons.js": "a17662257342699a11990a51e7237d5dcc0ab1e54161f2ff9ae87deb8de70a9f",
-        "index.js": "326962cc2e31b79e189e0e9d9373fdcf6937c0cc150ff587542f5f0256884908",
+        "index.js": "c08fa314c1728f80ac4eb54829de4e1adaf7483dce1fc57ee331b8d3c361890b",
         "menu.js": "3c5f9407f4b7b382d22e8e6da7ce9fea5ceb3bb9607edc373a64e82dea525d1d",
-        "module.json": "1caf2a1817606b708306cad334c093c0614ebee19f9369743057f8330b993cc5",
+        "module.json": "ad49c08cbdc01d41ee4e5e5fc84c96b6ad4ab7ae1b33fc09a62586df786296d6",
         "settings_migrator.js": "bbc42756959a0ed585454d3d129617127d19b445eda4583654d81afdec673f44",
         "node_modules/moment-timezone/data/meta/latest.json": "1574fc70d8fd2554031aed90b1424371d6775bd9c0cab5cbd20e04753984f501",
         "node_modules/moment-timezone/data/packed/latest.json": "ccdc6aa04df161122e948b89e0629618094a55fe7e03a70cf88952f823273b2b",
