@@ -296,7 +296,11 @@ module.exports = function ProxyMenu(mod) {
 	const clientEvents = new Map();
 	let eventListParsed = false;
 	let serverEventIds = null;
+	let serverListLevel = 0;
 	let dangShownAt = 0;
+	let storeTeleportMinLevel = 0;
+	let storeTeleportBusy = false;
+	const MAX_TELEPORT_TRIES = 8;
 
 	if (mod.majorPatchVersion >= 94) {
 		// enable padding
@@ -471,7 +475,33 @@ module.exports = function ProxyMenu(mod) {
 		const rows = event.events || event.quests || [];
 		eventListParsed = true;
 		serverEventIds = rows.map(row => Number(row.id)).filter(id => id > 0);
+		serverListLevel = Number(event.level) || myLevel();
 		applyServerDungeons();
+	}
+
+	function myLevel() {
+		try { return Number(mod.game && mod.game.me && mod.game.me.level) || 0; } catch (_) { return 0; }
+	}
+
+	// Every dungeon this server has put in any character's Vanguard list, with the lowest character
+	// level that saw it (0 = unknown). The server gives each character only the dungeons for its level,
+	// but its teleport has no character-level check (only item level), so dungeons at or below your
+	// level stay usable after they leave your list.
+	function seenDungeons() {
+		const bag = dungeonBag();
+		if (!bag) return {};
+		if (!bag.seen || typeof bag.seen !== "object" || Array.isArray(bag.seen)) bag.seen = {};
+		return bag.seen;
+	}
+
+	function rememberSeenDungeons(ids, level) {
+		const seen = seenDungeons();
+		const lv = Number(level) || 0;
+		ids.forEach(id => {
+			const key = String(id);
+			const prev = Number(seen[key]) || 0;
+			if (!(key in seen) || (lv > 0 && (prev === 0 || lv < prev))) seen[key] = lv;
+		});
 	}
 
 	function dungeonIdsInBuffer(buf) {
@@ -492,6 +522,7 @@ module.exports = function ProxyMenu(mod) {
 		const ids = serverEventIds.filter(id => clientEvents.has(id));
 		liveQuestIds.clear();
 		ids.forEach(id => liveQuestIds.add(id));
+		rememberSeenDungeons(ids, serverListLevel);
 		saveServerDungeons();
 		if (dangShownAt && Date.now() - dangShownAt < 2000) {
 			dangShownAt = 0;
@@ -511,6 +542,7 @@ module.exports = function ProxyMenu(mod) {
 			const ids = dungeonIdsInBuffer(buf);
 			if (!ids.length) return;
 			serverEventIds = ids;
+			serverListLevel = myLevel();
 			applyServerDungeons();
 		});
 	} catch (_) {}
@@ -529,6 +561,8 @@ module.exports = function ProxyMenu(mod) {
 	if (mod.game && typeof mod.game.on === "function") {
 		onEnterGame(() => {
 			eventListParsed = false;
+			serverEventIds = null;
+			serverListLevel = 0;
 			loadServerDungeons();
 			loadClientDungeonEvents();
 			mod.setTimeout(requestVanguardList, 1500);
@@ -1274,9 +1308,7 @@ module.exports = function ProxyMenu(mod) {
 
 	const commands = {
 		$none: () => show(),
-		tohw: () => {
-			mod.send("C_REQUEST_REPUTATION_STORE_TELEPORT", 2);
-		},
+		tohw: () => vanguardStoreTeleport(),
 		premium: () => {
 			mod.settings.premiumSlotEnabled = !mod.settings.premiumSlotEnabled;
 			mod.command.message(`Extra premium-bar menu icons: ${mod.settings.premiumSlotEnabled ? "enabled" : "disabled"}`);
@@ -2105,7 +2137,6 @@ module.exports = function ProxyMenu(mod) {
 		if (!mod.settings.dungeonInstances) mod.settings.dungeonInstances = {};
 		mod.settings.dungeonQuests[String(inst)] = q;
 		mod.settings.dungeonInstances[String(q)] = inst;
-		liveQuestIds.add(q);
 		liveInstanceIds.add(inst);
 		saveServerDungeons();
 	}
@@ -2124,18 +2155,22 @@ module.exports = function ProxyMenu(mod) {
 		return null;
 	}
 
+	// One button per dungeon: "Corrupted Skynest (Hard) Entrance" -> "Corrupted Skynest",
+	// "Forbidden Arena [Nightmare Undying Warlord]" -> "Forbidden Arena [Undying Warlord]".
 	function cleanDungeonName(name) {
 		return String(name || "")
 			.replace(/<[^>]+>/g, "")
-			.replace(/\s*\((?:hard(?:\s*mode)?|normal(?:\s*mode)?|hm|nm|easy|solo|guide|extreme|\d+-person)\)\s*/gi, "")
+			.replace(/\s*\((?:hard(?:\s*mode)?|normal(?:\s*mode)?|hm|nm|easy|solo|guide|extreme|\d+-person)\)\s*/gi, " ")
+			.replace(/\bnightmare\s+/gi, "")
 			.replace(/\s*-\s*(?:hm|nm|hard|normal|guide).*$/i, "")
-			.replace(/\s+(?:hard|normal)(?:\s+mode)?$/i, "")
+			.replace(/\s+(?:hard|normal)(?:\s+mode)?\s*$/i, "")
+			.replace(/\s+entrance\s*$/i, "")
 			.replace(/\s+/g, " ")
 			.trim();
 	}
 
 	function isHardDungeonName(name) {
-		return /\(\s*hard|\bhard(?:\s+mode)?\b|\bhm\b/i.test(String(name || ""));
+		return /\(\s*hard|\bhard(?:\s+mode)?\b|\bhm\b|\bnightmare\b/i.test(String(name || ""));
 	}
 
 	function dungeonLabel(info) {
@@ -2147,9 +2182,43 @@ module.exports = function ProxyMenu(mod) {
 		return "";
 	}
 
+	async function loadStoreTeleportLevel() {
+		const queryData = getQueryData();
+		if (!queryData) return;
+		try {
+			const result = await queryData("/EventMatching/ReputationStoreTeleport/", [], false, false, ["minLevel"]);
+			const row = Array.isArray(result) ? result[0] : result;
+			storeTeleportMinLevel = Number(row && row.attributes && row.attributes.minLevel) || 0;
+		} catch (_) {}
+	}
+
+	// The server ignores C_REQUEST_REPUTATION_STORE_TELEPORT without any answer below
+	// ReputationStoreTeleport minLevel (65 on this server), so say so when nothing happens.
+	function vanguardStoreTeleport() {
+		if (storeTeleportBusy) return;
+		storeTeleportBusy = true;
+		let timer = null;
+		const zoneHook = mod.hook("S_LOAD_TOPO", "raw", () => { end(true); });
+		function end(moved) {
+			if (!storeTeleportBusy) return;
+			storeTeleportBusy = false;
+			if (timer) mod.clearTimeout(timer);
+			try { mod.unhook(zoneHook); } catch (_) {}
+			if (moved) return;
+			const level = myLevel();
+			if (storeTeleportMinLevel && level && level < storeTeleportMinLevel)
+				mod.command.message(`City (Vanguard store) needs level ${storeTeleportMinLevel}. This character is level ${level}.`);
+			else
+				mod.command.message("The server didn't move you to the Vanguard store.");
+		}
+		timer = mod.setTimeout(() => end(false), 1500);
+		mod.send("C_REQUEST_REPUTATION_STORE_TELEPORT", 2);
+	}
+
 	async function loadClientDungeonEvents() {
 		const queryData = getQueryData();
 		if (!queryData) return;
+		loadStoreTeleportLevel();
 		clientEvents.clear();
 		const byZone = new Map();
 		for (const type of ["Dungeon", "SoloDungeon"]) {
@@ -2252,56 +2321,71 @@ module.exports = function ProxyMenu(mod) {
 		return known;
 	}
 
-	function buildDungeonPage() {
-		loadServerDungeons();
-		const server = currentServer();
-		const scan = [{
-			command: "m dangscan",
-			name: liveQuestIds.size
-				? `Scan ${server && server.name ? server.name : "this server"} (${liveQuestIds.size})`
-				: `Scan ${server && server.name ? server.name : "this server"}`,
-			color: dungeonData.C.y
-		}, {
-			command: "m tohw",
-			name: "City (Vanguard store)",
-			color: dungeonData.C.o
-		}];
+	// One entry per dungeon name (normal and hard together), preferring a non-hard event.
+	function groupDungeons(ids, color) {
 		const byName = new Map();
-		clientEvents.forEach((info, eventId) => {
-			if (!liveQuestIds.has(Number(eventId))) return;
+		ids.forEach(id => {
+			const eventId = Number(id);
+			const info = clientEvents.get(eventId);
+			if (!info) return;
 			const name = dungeonLabel(info);
 			if (!name) return;
 			const key = name.toLowerCase();
 			const prev = byName.get(key);
 			const next = {
-				quest: Number(eventId),
+				quest: eventId,
 				instance: Number(info.instance),
 				name,
-				hard: !!info.hard
+				hard: !!info.hard,
+				color
 			};
 			if (!prev || (prev.hard && !next.hard)) byName.set(key, next);
 		});
-		const unique = Array.from(byName.values())
-			.sort((a, b) => a.name.localeCompare(b.name));
-		if (!unique.length) {
-			return { Scan: scan };
-		}
+		return byName;
+	}
 
+	// Dungeons this server listed for your other characters (or for this one earlier) that are
+	// not in this character's list now, seen at or below this character's level.
+	function otherSeenDungeonIds() {
+		const level = myLevel();
+		const seen = seenDungeons();
+		return Object.keys(seen).map(Number).filter(id =>
+			id > 0 && !liveQuestIds.has(id) && !(level && Number(seen[id]) > level));
+	}
+
+	function dungeonButtons(byName) {
 		const items = [];
-		unique.forEach(entry => {
-			addMenuBreak(items);
-			items.push(menuButton({
-				quest: entry.quest,
-				instance: entry.instance,
-				name: entry.name,
-				color: entry.color
-			}));
-		});
+		Array.from(byName.values())
+			.sort((a, b) => a.name.localeCompare(b.name))
+			.forEach(entry => {
+				addMenuBreak(items);
+				items.push(menuButton(entry));
+			});
+		return items;
+	}
 
-		return {
-			Scan: scan,
-			"On this server": items
+	function buildDungeonPage() {
+		loadServerDungeons();
+		const server = currentServer();
+		const mine = groupDungeons(Array.from(liveQuestIds), null);
+		const others = groupDungeons(otherSeenDungeonIds(), dungeonData.C.lg);
+		mine.forEach((_, key) => others.delete(key));
+		const total = mine.size + others.size;
+		const serverName = server && server.name ? server.name : "this server";
+		const page = {
+			Scan: [{
+				command: "m dangscan",
+				name: total ? `Scan ${serverName} (${total})` : `Scan ${serverName}`,
+				color: dungeonData.C.y
+			}, {
+				command: "m tohw",
+				name: "City (Vanguard store)",
+				color: dungeonData.C.o
+			}]
 		};
+		if (mine.size) page["On this server"] = dungeonButtons(mine);
+		if (others.size) page["Other dungeons on this server"] = dungeonButtons(others);
+		return page;
 	}
 
 	function sendEventTeleport(quest, instance) {
@@ -2331,16 +2415,28 @@ module.exports = function ProxyMenu(mod) {
 			if (pairs.some(pair => pair.quest === q && pair.instance === i)) return;
 			pairs.push({ quest: q, instance: i });
 		};
-		const sameName = [];
-		clientEvents.forEach((info, eventId) => {
-			if (!liveQuestIds.has(Number(eventId))) return;
-			if (dungeonLabel(info).toLowerCase() !== String(label || "").toLowerCase()) return;
-			sameName.push({ quest: Number(eventId), instance: Number(info.instance), hard: !!info.hard });
-		});
-		sameName.sort((a, b) => Number(a.hard) - Number(b.hard));
-		sameName.forEach(entry => addPair(entry.quest, entry.instance));
+		// Same dungeon, normal before hard: this character's Vanguard list first, then events this
+		// server listed for other characters, then the client's other events for it (the server
+		// ignores events it doesn't have, without an answer).
+		const wanted = String(label || "").toLowerCase();
+		const isWanted = info => !!wanted && !!info && dungeonLabel(info).toLowerCase() === wanted;
+		const addSameName = ids => {
+			const list = [];
+			ids.forEach(id => {
+				const info = clientEvents.get(Number(id));
+				if (!isWanted(info)) return;
+				list.push({ quest: Number(id), instance: Number(info.instance), hard: !!info.hard });
+			});
+			list.sort((a, b) => Number(a.hard) - Number(b.hard));
+			list.forEach(entry => addPair(entry.quest, entry.instance));
+		};
+		const inList = Array.from(liveQuestIds).some(id => isWanted(clientEvents.get(Number(id))));
+		addSameName(Array.from(liveQuestIds));
+		addSameName(Object.keys(seenDungeons()));
+		addSameName(Array.from(clientEvents.keys()));
 		if (!pairs.length && clicked) addPair(primary, clicked.instance);
 		if (!pairs.length) addPair(primary, inst);
+		if (pairs.length > MAX_TELEPORT_TRIES) pairs.length = MAX_TELEPORT_TRIES;
 
 		teleportBusy = true;
 		let step = 0;
@@ -2360,7 +2456,10 @@ module.exports = function ProxyMenu(mod) {
 				const used = pairs[Math.max(0, step - 1)];
 				if (used) rememberDungeonQuest(used.quest, used.instance);
 			} else {
-				mod.command.message("Dungeon teleport failed. Open Vanguard and click Go once so the menu can learn this dungeon.");
+				const what = label || "Dungeon teleport";
+				mod.command.message(inList
+					? `${what}: the server didn't teleport you.`
+					: `${what}: the server didn't teleport you. Your item level is probably too low for it.`);
 			}
 		};
 

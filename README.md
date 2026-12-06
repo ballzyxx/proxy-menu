@@ -63,6 +63,9 @@ Partial control for these modules:
 06.12.26
 - When the server refuses a shop that needs an NPC, Proxy Menu now says so in chat and where to go to refresh that NPC. Before, nothing happened. The usual cause is a server restart, which gives every NPC a new id.
 - NPCs saved on other servers are no longer tried. They never open a shop on this one.
+- Dungeon teleport: Corrupted Skynest and Forbidden Arena [Undying Warlord] now have one button each for normal and hard.
+- Dungeon teleport: the server only lists the dungeons for your character's level. Proxy Menu now remembers every dungeon the server has listed for any of your characters, and shows the ones at or below your level under "Other dungeons on this server". The server allows those if your item level is high enough.
+- City (Vanguard store) now says in chat when the server doesn't move you, for example below level 65.
 
 ## Credits
 
