@@ -1397,11 +1397,6 @@ module.exports = function ProxyMenu(mod) {
 		},
 		use: id => useItem(id),
 		et: (quest, instance) => eventTeleport(quest, instance),
-		dangscan: () => {
-			requestVanguardList();
-			mod.command.message("Scanning this server's Vanguard dungeon list...");
-			mod.setTimeout(() => show("dang"), 600);
-		},
 		debug: () => {
 			debug = !debug;
 			mod.command.message(`Debug mode ${debug ? "enabled" : "disabled"}.`);
@@ -2364,20 +2359,14 @@ module.exports = function ProxyMenu(mod) {
 		return items;
 	}
 
+	// The list refreshes by itself: at login and every time this page opens (show("dang")).
 	function buildDungeonPage() {
 		loadServerDungeons();
-		const server = currentServer();
 		const mine = groupDungeons(Array.from(liveQuestIds), null);
 		const others = groupDungeons(otherSeenDungeonIds(), dungeonData.C.lg);
 		mine.forEach((_, key) => others.delete(key));
-		const total = mine.size + others.size;
-		const serverName = server && server.name ? server.name : "this server";
 		const page = {
-			Scan: [{
-				command: "m dangscan",
-				name: total ? `Scan ${serverName} (${total})` : `Scan ${serverName}`,
-				color: dungeonData.C.y
-			}, {
+			Vanguard: [{
 				command: "m tohw",
 				name: "City (Vanguard store)",
 				color: dungeonData.C.o
