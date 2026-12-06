@@ -92,12 +92,6 @@ module.exports = function ProxyMenu(mod) {
 	};
 	let shopCheck = null;
 	const shopWarnedAt = new Map();
-	// Some servers (Agaia) disconnect you for an NPC shop request sent away from the NPC, before
-	// answering it. When the connection drops within SHOP_KICK_WINDOW_MS of an unanswered NPC shop
-	// request, Proxy Menu remembers that server in settings.shopKickServers and stops sending NPC
-	// shop requests there. "m remoteshops" clears it for the current server.
-	const SHOP_KICK_WINDOW_MS = 1500;
-	let lastNpcShopSend = null;
 	const CITY_ZONES = new Set([13, 58, 63, 72, 81, 84, 183, 2800]);
 	const QUEST_DIALOG_TYPES = new Set([0, 1, 2, 3, 4, 5, 43, 51, 53, 54, 55, 56, 63]);
 	const DIALOG_SHOP_BUTTON = { 9: "store" };
@@ -1049,49 +1043,9 @@ module.exports = function ProxyMenu(mod) {
 		return out;
 	}
 
-	function shopKickServers() {
-		const bag = mod.settings.shopKickServers;
-		if (!bag || typeof bag !== "object" || Array.isArray(bag)) mod.settings.shopKickServers = {};
-		return mod.settings.shopKickServers;
-	}
-
-	function shopKickEntry() {
-		const server = currentServer();
-		if (!server) return null;
-		const entry = shopKickServers()[server.key];
-		return entry && typeof entry === "object" ? entry : null;
-	}
-
-	function serverLabel(key) {
-		const server = currentServer();
-		if (server && server.key === key && server.name) return server.name;
-		return String(key || "This server").replace(/^\d+-/, "");
-	}
-
-	function warnShopBlocked(name) {
-		const now = Date.now();
-		if (now - (shopWarnedAt.get(name) || 0) < SHOP_WARN_GAP_MS) return;
-		shopWarnedAt.set(name, now);
-		const server = currentServer();
-		const label = SHOP_LABELS[name] || name;
-		mod.command.message(`${label}: ${serverLabel(server && server.key)} disconnects you for opening NPC shops away from the NPC, so Proxy Menu doesn't send them here. Talk to the NPC instead. (Bank, wardrobe and shops without an NPC still work.)`);
-	}
-
-	function recordShopKick() {
-		const sent = lastNpcShopSend;
-		lastNpcShopSend = null;
-		if (!sent || sent.answered || Date.now() - sent.at > SHOP_KICK_WINDOW_MS) return;
-		shopKickServers()[sent.serverKey] = { at: Date.now(), shop: sent.label, told: false };
-		try { if (typeof mod.saveSettings === "function") mod.saveSettings(); } catch (_) {}
-	}
-
 	function dispatchShopContract(name, target, value) {
 		const npc = mod.settings.npc[name];
 		if (!npc) return;
-		if (NPC_BOUND_SHOP_TYPES.has(Number(npc.type))) {
-			const server = currentServer();
-			if (server) lastNpcShopSend = { at: Date.now(), serverKey: server.key, label: SHOP_LABELS[name] || name, answered: false };
-		}
 		const buffer = Buffer.alloc(4);
 		buffer.writeUInt32LE((Number(value) || 0) >>> 0);
 		mod.send("C_REQUEST_CONTRACT", 50, {
@@ -1120,7 +1074,6 @@ module.exports = function ProxyMenu(mod) {
 	}
 
 	function onShopReply(e) {
-		if (lastNpcShopSend) lastNpcShopSend.answered = true;
 		const check = shopCheck;
 		if (!check || Number(e.type) !== check.type) return;
 		check.replies++;
@@ -1180,10 +1133,6 @@ module.exports = function ProxyMenu(mod) {
 	function sendShopContract(name) {
 		const npc = mod.settings.npc[name];
 		if (!npc) return;
-		if (NPC_BOUND_SHOP_TYPES.has(Number(npc.type)) && shopKickEntry()) {
-			warnShopBlocked(name);
-			return;
-		}
 		if (name === "store" || name === "sstore") {
 			openChainedShop(name);
 			return;
@@ -1224,15 +1173,6 @@ module.exports = function ProxyMenu(mod) {
 			clearShopCheck();
 			shopChain++;
 			applyPersistedShops();
-			lastNpcShopSend = null;
-			const kick = shopKickEntry();
-			if (kick && !kick.told) {
-				kick.told = true;
-				try { if (typeof mod.saveSettings === "function") mod.saveSettings(); } catch (_) {}
-				const server = currentServer();
-				const where = serverLabel(server && server.key);
-				mod.setTimeout(() => mod.command.message(`Proxy Menu: ${where} disconnected you right after a remote ${kick.shop || "shop"} request. NPC shops are now off on ${where}; talk to the NPC instead. Type /8 m remoteshops to turn them back on here.`), 3000);
-			}
 		});
 	} catch (_) {}
 
@@ -1457,19 +1397,6 @@ module.exports = function ProxyMenu(mod) {
 		},
 		use: id => useItem(id),
 		et: (quest, instance) => eventTeleport(quest, instance),
-		remoteshops: () => {
-			const server = currentServer();
-			if (!server) return;
-			const bag = shopKickServers();
-			const where = serverLabel(server.key);
-			if (bag[server.key]) {
-				delete bag[server.key];
-				try { if (typeof mod.saveSettings === "function") mod.saveSettings(); } catch (_) {}
-				mod.command.message(`NPC shops are back on for ${where}. If ${where} disconnects you again right after one, Proxy Menu turns them off again.`);
-			} else {
-				mod.command.message(`NPC shops are on for ${where}.`);
-			}
-		},
 		debug: () => {
 			debug = !debug;
 			mod.command.message(`Debug mode ${debug ? "enabled" : "disabled"}.`);
@@ -2586,7 +2513,6 @@ module.exports = function ProxyMenu(mod) {
 	};
 
 	this.destructor = () => {
-		try { recordShopKick(); } catch (_) {}
 		keybinds.forEach(keybind => globalShortcut.unregister(keybind));
 		mod.command.remove(COMMAND);
 		if (changeZoneEvent) {

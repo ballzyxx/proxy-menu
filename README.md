@@ -11,7 +11,6 @@ Bank, guild bank, and wardrobe do not need a nearby NPC.
 | **m** | Ctrl+Shift+M | Open the menu |
 | **m $dang** | Ctrl+Alt+H | Vanguard teleport to dungeons |
 | **m $setting** | Ctrl+Alt+S | Extra settings |
-| **m remoteshops** | | Turn NPC shops back on for this server (see below) |
 
 ![](https://i.ibb.co/QfQMZHR/image.png)
 ![](https://i.ibb.co/55Wps3V/image.png)
@@ -67,7 +66,6 @@ Partial control for these modules:
 - Dungeon teleport: Corrupted Skynest and Forbidden Arena [Undying Warlord] now have one button each for normal and hard.
 - Dungeon teleport: the server only lists the dungeons for your character's level. Proxy Menu now remembers every dungeon the server has listed for any of your characters, and shows the ones at or below your level under "Other dungeons on this server". The server allows those if your item level is high enough.
 - City (Vanguard store) now says in chat when the server doesn't move you, for example below level 65.
-- Some servers (Agaia) disconnect you for opening an NPC shop (Merchant, Specialty store, Vanguard, fishing, crafting...) away from the NPC. If a server drops you right after such a request, Proxy Menu remembers it, stops sending NPC shops there and tells you in chat. Bank, wardrobe and shops without an NPC still work. `m remoteshops` turns NPC shops back on for the current server.
 
 ## Credits
 
