@@ -67,6 +67,19 @@ Partial control for these modules:
 - Dungeon teleport: the server only lists the dungeons for your character's level. Proxy Menu now remembers every dungeon the server has listed for any of your characters, and shows the ones at or below your level under "Other dungeons on this server". The server allows those if your item level is high enough.
 - City (Vanguard store) now says in chat when the server doesn't move you, for example below level 65.
 
+15.12.26
+- Saved data is kept when the settings version changes: the per-server shop NPCs and dungeon lists were wiped before.
+- `just` teleports (blink, up, down, x, y, z, save, loc) and their hotkeys no longer fail before your first step in a zone: they use your spawn point, or say in chat that there is no position yet. A loading screen starts over from the new spot, never from the last zone's.
+- The Yes / No buttons when deleting a teleport bookmark now delete Proxy Menu's bookmark. They ran another mod's `tp` command.
+- Hotkeys taken by another program or a second game window are listed in chat and left alone (unloading Proxy Menu no longer removes them). `m hotkey` keeps the old hotkey when the new one is taken.
+- `m circle` only takes a number. A turn rate saved as text is repaired.
+- Shops that need an NPC only use this server's saved NPC, never one saved on another server.
+- `m journal` uses the location book on your premium bar as the server sends it.
+- `m cha` waits until the server has said which channel you are on.
+- Works in the Toolbox console (CLI) version, which has no hotkeys.
+- config.json is only written when a shop NPC changes, not every time one comes into view.
+- The server's exit/kick message (S_EXIT) reaches the game and other mods again.
+
 ## Credits
 
 - **[Enndy1005](https://github.com/Enndy1005)** — English translation help.

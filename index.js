@@ -277,7 +277,14 @@ module.exports = function ProxyMenu(mod) {
 	// so every listener added to it is kept here and removed in the destructor.
 	let gearWarningEvent = null;
 	const enterGameEvents = [];
+	// The last move the client sent in this zone, and the spawn point (used until the first move).
+	// Both are cleared on every loading screen, so a teleport never starts from another zone's spot.
 	let locationEvent = null;
+	let spawnLocation = null;
+	const NO_POSITION = "No position yet: move a step first, then try again.";
+	// "m journal" uses the location book the server put on the premium bar (S_PREMIUM_SLOT_DATALIST).
+	const LOCATION_BOOK_IDS = [201023, 181117];
+	let locationBookSlot = null;
 	let isDrop = false;
 	let curHp = 0;
 	let maxHp = 0;
@@ -338,15 +345,25 @@ module.exports = function ProxyMenu(mod) {
 
 	mod.game.initialize(["party", "me.abnormalities", "inventory"]);
 
+	// "m circle" used to save the turn rate as text, which made spin walk send NaN.
+	mod.settings.circle = toTurnRate(mod.settings.circle, 1.57);
+
+	const takenHotkeys = [];
 	if (menu.pages !== undefined) {
 		Object.values(menu.pages).forEach(page =>
-			bindHotkeys(page)
+			bindHotkeys(page, takenHotkeys)
 		);
 	}
 
-	bindHotkeys(menu.categories);
-	keybinds.add(mod.settings.hotkey);
-	globalShortcut.register(mod.settings.hotkey, () => show());
+	bindHotkeys(menu.categories, takenHotkeys);
+	try {
+		if (!registerHotkey(mod.settings.hotkey, () => show())) takenHotkeys.push(mod.settings.hotkey);
+	} catch (e) {
+		takenHotkeys.push(mod.settings.hotkey);
+	}
+	if (globalShortcut && takenHotkeys.length > 0) {
+		mod.command.message(`These hotkeys are already used by another program or game window, so Proxy Menu did not set them: ${takenHotkeys.join(", ")}`);
+	}
 
 	addOpcodeAndDefinition(mod, "C_REQUEST_EVENT_MATCHING_TELEPORT", 0, [
 		["unk1", "uint32"],
@@ -419,6 +436,10 @@ module.exports = function ProxyMenu(mod) {
 		if (!fake) {
 			if (!isDrop && (event.type === 2 || event.type === 10)) return false;
 		}
+	});
+
+	mod.hook("S_SPAWN_ME", 3, event => {
+		spawnLocation = { loc: event.loc, w: event.w };
 	});
 
 	mod.hook("C_REQUEST_EVENT_MATCHING_TELEPORT", 0, { filter: { fake: false } }, event => {
@@ -574,6 +595,10 @@ module.exports = function ProxyMenu(mod) {
 
 	mod.hook("S_RETURN_TO_LOBBY", "raw", () => {
 		premiumAvailable = false;
+		locationBookSlot = null;
+		locationEvent = null;
+		spawnLocation = null;
+		lastLocation = null;
 	});
 
 	mod.hook("S_LOAD_TOPO", "raw", () => {
@@ -583,6 +608,17 @@ module.exports = function ProxyMenu(mod) {
 				{ id: 0, inventory: [] }
 			]
 		});
+	});
+
+	// Runs before the hook below adds Proxy Menu's own buttons, so only the server's slots are seen.
+	mod.hook("S_PREMIUM_SLOT_DATALIST", 2, event => {
+		for (const set of event.sets) {
+			const book = set.inventory.find(item => LOCATION_BOOK_IDS.includes(item.id));
+			if (book) {
+				locationBookSlot = { set: set.id, slot: book.slot, type: book.type, id: book.id };
+				return;
+			}
+		}
 	});
 
 	mod.hook("S_PREMIUM_SLOT_DATALIST", 2, { order: Infinity, filter: { fake: null } }, event => {
@@ -728,6 +764,12 @@ module.exports = function ProxyMenu(mod) {
 		liveNpc.set(name, { gameId: id, value: v });
 	}
 
+	function sameShopEntry(saved, entry) {
+		if (!saved || typeof saved !== "object") return false;
+		const keys = Object.keys(entry);
+		return Object.keys(saved).length === keys.length && keys.every(key => String(saved[key]) === String(entry[key]));
+	}
+
 	function persistHubShop(name, target, value, zone) {
 		noteLive(name, target, value);
 		const id = toEntityId(target);
@@ -735,17 +777,28 @@ module.exports = function ProxyMenu(mod) {
 		if (id == null || !Number.isFinite(v) || v <= 0) return;
 		const isHub = REMOTE_HUB_ZONES.has(Number(zone));
 		const bag = shopBag();
+		// The same NPCs spawn again every time they come into view: only write config.json when something changed.
 		if (!isHub && bag && bag[name] && bag[name].hub) {
-			bag[`${name}City`] = { gameId: String(id), value: v, zone: Number(zone) || 0 };
+			const city = { gameId: String(id), value: v, zone: Number(zone) || 0 };
+			const cityChanged = !sameShopEntry(bag[`${name}City`], city);
+			bag[`${name}City`] = city;
 			rememberSeenShop(name, id, v, false);
-			try { if (typeof mod.saveSettings === "function") mod.saveSettings(); } catch (_) {}
+			if (cityChanged) {
+				try { if (typeof mod.saveSettings === "function") mod.saveSettings(); } catch (_) {}
+			}
 			return;
 		}
+		const entry = { gameId: String(id), value: v, hub: !!isHub };
+		const changed = String(toEntityId(mod.settings.npc[name].gameId)) !== String(id) ||
+			Number(mod.settings.npc[name].value) !== v ||
+			(bag && !sameShopEntry(bag[name], entry));
 		mod.settings.npc[name].gameId = id;
 		mod.settings.npc[name].value = v;
-		if (bag) bag[name] = { gameId: String(id), value: v, hub: !!isHub };
+		if (bag) bag[name] = entry;
 		rememberSeenShop(name, id, v, isHub);
-		try { if (typeof mod.saveSettings === "function") mod.saveSettings(); } catch (_) {}
+		if (changed) {
+			try { if (typeof mod.saveSettings === "function") mod.saveSettings(); } catch (_) {}
+		}
 	}
 
 	function shopNameForValue(value) {
@@ -1141,15 +1194,12 @@ module.exports = function ProxyMenu(mod) {
 		let value = Number(SHOP_DEFAULTS[name] || npc.value) || 0;
 		if (NPC_BOUND_SHOP_TYPES.has(Number(npc.type))) {
 			applyPersistedShops();
+			// Only this server's saved NPC: npc.gameId can still hold another server's NPC id.
 			const saved = findSavedShop(name);
 			const savedId = toEntityId(saved && saved.gameId);
-			const settingsId = toEntityId(npc.gameId);
 			if (savedId) {
 				target = savedId;
 				value = Number(saved.value || SHOP_DEFAULTS[name] || npc.value) || 0;
-			} else if (settingsId) {
-				target = settingsId;
-				value = Number(SHOP_DEFAULTS[name] || npc.value) || 0;
 			} else {
 				const spawned = bestSpawnedShop(name, false);
 				if (spawned) {
@@ -1225,6 +1275,9 @@ module.exports = function ProxyMenu(mod) {
 	} catch (_) {}
 
 	mod.hook("S_LOAD_TOPO", "raw", () => {
+		locationEvent = null;
+		spawnLocation = null;
+		lastLocation = null;
 		liveNpc.clear();
 		spawnedNpcs.length = 0;
 		lastDialog = null;
@@ -1329,12 +1382,11 @@ module.exports = function ProxyMenu(mod) {
 			mod.send("S_EXIT", 3, { category: 0, code: 0 });
 		},
 		journal: () => {
-			mod.send("C_USE_PREMIUM_SLOT", 1, {
-				set: 433,
-				slot: 3,
-				type: 1,
-				id: 181117
-			});
+			if (!locationBookSlot) {
+				mod.command.message("No location book on your premium bar.");
+				return;
+			}
+			mod.send("C_USE_PREMIUM_SLOT", 1, locationBookSlot);
 		},
 		build: () => {
 			mod.settings.spawnBuild = !mod.settings.spawnBuild;
@@ -1380,17 +1432,27 @@ module.exports = function ProxyMenu(mod) {
 			if (!arg) {
 				mod.command.message(`Current hotkey: ${mod.settings.hotkey}`);
 			} else {
-				if (arg.toLowerCase() !== mod.settings.hotkey.toLowerCase()) {
-					const hotkey = arg.toLowerCase().split("+").map(w => w[0].toUpperCase() + w.substr(1)).join("+");
+				if (!globalShortcut) {
+					return mod.command.message("Hotkeys only work in the Toolbox window version.");
+				}
+				if (arg.toLowerCase() !== mod.settings.hotkey.toLowerCase() || !keybinds.has(mod.settings.hotkey)) {
+					let hotkey = arg;
 					try {
-						globalShortcut.register(hotkey, () => show());
-						globalShortcut.unregister(mod.settings.hotkey);
-						keybinds.add(hotkey);
-						keybinds.delete(mod.settings.hotkey);
-						mod.settings.hotkey = hotkey;
+						hotkey = arg.toLowerCase().split("+").map(w => w[0].toUpperCase() + w.substr(1)).join("+");
+						if ([...keybinds].some(keybind => keybind.toLowerCase() === hotkey.toLowerCase())) {
+							return mod.command.message(`Hotkey ${hotkey} is already a Proxy Menu hotkey. Current hotkey: ${mod.settings.hotkey}`);
+						}
+						if (!registerHotkey(hotkey, () => show())) {
+							return mod.command.message(`Hotkey ${hotkey} is already used by another program or game window. Current hotkey: ${mod.settings.hotkey}`);
+						}
 					} catch (e) {
 						return mod.command.message(`Invalid hotkey: ${hotkey}`);
 					}
+					if (keybinds.has(mod.settings.hotkey) && mod.settings.hotkey !== hotkey) {
+						globalShortcut.unregister(mod.settings.hotkey);
+						keybinds.delete(mod.settings.hotkey);
+					}
+					mod.settings.hotkey = hotkey;
 				}
 				mod.command.message(`New hotkey: ${mod.settings.hotkey}`);
 			}
@@ -1417,6 +1479,7 @@ module.exports = function ProxyMenu(mod) {
 		},
 		sla: percent => {
 			if (!percent || isDrop) return;
+			if (!locationEvent) return mod.command.message(NO_POSITION);
 			percent = (parseInt(curHp) * 100 / parseInt(maxHp)) - Number(percent);
 			if (percent <= 0) {
 				return mod.command.message("Not enough HP");
@@ -1432,8 +1495,12 @@ module.exports = function ProxyMenu(mod) {
 			mod.command.message(`Spin walk (others see it): ${mod.settings.circlewalk ? "enabled" : "disabled"}`);
 		},
 		circle: arg => {
-			mod.settings.circle = arg;
-			mod.command.message(`Turn rate <font color="#5da8ce">${arg}</font>`);
+			const rate = toTurnRate(arg, null);
+			if (rate === null) {
+				return mod.command.message(`Turn rate must be a number, for example 1.57. Now: ${mod.settings.circle}`);
+			}
+			mod.settings.circle = rate;
+			mod.command.message(`Turn rate <font color="#5da8ce">${rate}</font>`);
 		},
 		autobox: () => {
 			mod.settings.openbox = !mod.settings.openbox;
@@ -1490,16 +1557,18 @@ module.exports = function ProxyMenu(mod) {
 
 	mod.command.add("just", {
 		loc: () => {
+			const pos = needPosition();
+			if (!pos) return;
 			mod.command.message(
 				`Zone: ${mod.game.me.zone} ` +
-				`x: ${Math.round(locationEvent.loc.x)} ` +
-				`y: ${Math.round(locationEvent.loc.y)} ` +
-				`z: ${Math.round(locationEvent.loc.z)} ` +
-				`w: ${locationEvent.w.toFixed(2)}`
+				`x: ${Math.round(pos.loc.x)} ` +
+				`y: ${Math.round(pos.loc.y)} ` +
+				`z: ${Math.round(pos.loc.z)} ` +
+				`w: ${pos.w.toFixed(2)}`
 			);
 			console.log(
-				`loc: ${locationEvent.loc.x}, ${locationEvent.loc.y}, ${locationEvent.loc.z}`, "|",
-				`w: ${locationEvent.w} (${180 * locationEvent.w / Math.PI})`);
+				`loc: ${pos.loc.x}, ${pos.loc.y}, ${pos.loc.z}`, "|",
+				`w: ${pos.w} (${180 * pos.w / Math.PI})`);
 		},
 		to: name => {
 			loadZone(mod.game.me.zone);
@@ -1515,21 +1584,23 @@ module.exports = function ProxyMenu(mod) {
 			}
 		},
 		save: (name, zOffset = 0) => {
-			const z = zOffset ? locationEvent.loc.z + Number(zOffset) : locationEvent.loc.z;
+			const pos = needPosition();
+			if (!pos) return;
+			const z = zOffset ? pos.loc.z + Number(zOffset) : pos.loc.z;
 			if (name) {
 				bookmarks.set(name, {
-					x: locationEvent.loc.x,
-					y: locationEvent.loc.y,
+					x: pos.loc.x,
+					y: pos.loc.y,
 					z: z,
-					w: locationEvent.w
+					w: pos.w
 				});
 				saveBookmarks();
 			}
 			mod.command.message(
 				`Location is saved: ${name}. Zone: ${mod.game.me.zone}, ` +
-				`x: ${Math.round(locationEvent.loc.x)}, ` +
-				`y: ${Math.round(locationEvent.loc.y)}, ` +
-				`z: ${Math.round(z)}, w: ${locationEvent.w.toFixed(2)}]`
+				`x: ${Math.round(pos.loc.x)}, ` +
+				`y: ${Math.round(pos.loc.y)}, ` +
+				`z: ${Math.round(z)}, w: ${pos.w.toFixed(2)}]`
 			);
 		},
 		remove: name => {
@@ -1559,9 +1630,9 @@ module.exports = function ProxyMenu(mod) {
 				} else {
 					const tmpData = [
 						{ text: `<font color="#cccccc" size="+24">Do you want to remove bookmark &quot;${name}&quot; from zone ${mod.game.me.zone}?</font><br><br>` },
-						{ text: "<font color=\"#fe6f5e\" size=\"+24\">[Yes]</font>", command: `tp guiremove '${name}' yes` },
+						{ text: "<font color=\"#fe6f5e\" size=\"+24\">[Yes]</font>", command: `just guiremove '${name}' yes` },
 						{ text: "&nbsp;".repeat(4) },
-						{ text: "<font color=\"#4de19c\" size=\"+24\">[No]</font>", command: `tp guiremove '${name}' no` }
+						{ text: "<font color=\"#4de19c\" size=\"+24\">[No]</font>", command: `just guiremove '${name}' no` }
 					];
 					parseGui(tmpData, "<font color=\"#e0b0ff\">Confirm Deletion</font>");
 				}
@@ -1577,46 +1648,56 @@ module.exports = function ProxyMenu(mod) {
 		},
 		up: zOffset => {
 			if (zOffset) {
-				teleportInstant(locationEvent.loc.x, locationEvent.loc.y, locationEvent.loc.z + Number(zOffset));
+				const pos = needPosition();
+				if (!pos) return;
+				teleportInstant(pos.loc.x, pos.loc.y, pos.loc.z + Number(zOffset));
 			}
 		},
 		down: zOffset => {
 			if (zOffset) {
-				teleportInstant(locationEvent.loc.x, locationEvent.loc.y, locationEvent.loc.z - Number(zOffset));
+				const pos = needPosition();
+				if (!pos) return;
+				teleportInstant(pos.loc.x, pos.loc.y, pos.loc.z - Number(zOffset));
 			}
 		},
 		x: (oper, xOffset) => {
 			if (xOffset) {
+				const pos = needPosition();
+				if (!pos) return;
 				switch (oper) {
 					case "+":
-						teleportInstant(locationEvent.loc.x + Number(xOffset), locationEvent.loc.y, locationEvent.loc.z);
+						teleportInstant(pos.loc.x + Number(xOffset), pos.loc.y, pos.loc.z);
 						break;
 					case "-":
-						teleportInstant(locationEvent.loc.x - Number(xOffset), locationEvent.loc.y, locationEvent.loc.z);
+						teleportInstant(pos.loc.x - Number(xOffset), pos.loc.y, pos.loc.z);
 						break;
 				}
 			}
 		},
 		y: (oper, yOffset) => {
 			if (yOffset) {
+				const pos = needPosition();
+				if (!pos) return;
 				switch (oper) {
 					case "+":
-						teleportInstant(locationEvent.loc.x, locationEvent.loc.y + Number(yOffset), locationEvent.loc.z);
+						teleportInstant(pos.loc.x, pos.loc.y + Number(yOffset), pos.loc.z);
 						break;
 					case "-":
-						teleportInstant(locationEvent.loc.x, locationEvent.loc.y - Number(yOffset), locationEvent.loc.z);
+						teleportInstant(pos.loc.x, pos.loc.y - Number(yOffset), pos.loc.z);
 						break;
 				}
 			}
 		},
 		z: (oper, zOffset) => {
 			if (zOffset) {
+				const pos = needPosition();
+				if (!pos) return;
 				switch (oper) {
 					case "+":
-						teleportInstant(locationEvent.loc.x, locationEvent.loc.y, locationEvent.loc.z + Number(zOffset));
+						teleportInstant(pos.loc.x, pos.loc.y, pos.loc.z + Number(zOffset));
 						break;
 					case "-":
-						teleportInstant(locationEvent.loc.x, locationEvent.loc.y, locationEvent.loc.z - Number(zOffset));
+						teleportInstant(pos.loc.x, pos.loc.y, pos.loc.z - Number(zOffset));
 						break;
 				}
 			}
@@ -1776,8 +1857,6 @@ module.exports = function ProxyMenu(mod) {
 		}
 	});
 
-	mod.hook("S_EXIT", "raw", () => false);
-
 	mod.hook("S_LOAD_TOPO", 3, e => {
 		if (mod.settings.ggreset && e.zone === 9714) {
 			mod.send("C_RESET_ALL_DUNGEON", 1, {});
@@ -1891,6 +1970,11 @@ module.exports = function ProxyMenu(mod) {
 	}
 
 	function changeChannel(newChannel) {
+		// Until the server sends S_CURRENT_CHANNEL the zone is unknown, and the request would name zone 0.
+		if (!currentChannel) {
+			mod.command.message("Channel not known yet: try again after the next loading screen.");
+			return;
+		}
 		if (currentChannel.channel > 20) return;
 		if (newChannel == 0) newChannel = 10;
 		if (newChannel == currentChannel.channel) {
@@ -1913,16 +1997,29 @@ module.exports = function ProxyMenu(mod) {
 		isDrop = false;
 	}
 
+	function currentPosition() {
+		return locationEvent || spawnLocation;
+	}
+
+	// Commands that move from the current spot say so in chat when there is none yet, instead of
+	// throwing (a throw from a hotkey reached Electron and showed an error box).
+	function needPosition() {
+		const pos = currentPosition();
+		if (!pos) mod.command.message(NO_POSITION);
+		return pos;
+	}
+
 	function teleportInstant(x, y, z, w = null) {
-		if (!locationEvent) return;
+		const pos = needPosition();
+		if (!pos) return;
 		mod.send("S_INSTANT_MOVE", 3, {
 			gameId: mod.game.me.gameId,
 			loc: new Vec3(x, y, z),
-			w: w || locationEvent.w
+			w: w || pos.w
 		});
 		lastLocation = {
-			loc: locationEvent.loc,
-			w: locationEvent.w
+			loc: pos.loc,
+			w: pos.w
 		};
 	}
 
@@ -1989,12 +2086,19 @@ module.exports = function ProxyMenu(mod) {
 	}
 
 	function blink(distacne, zOffset) {
+		const pos = needPosition();
+		if (!pos) return;
 		teleportInstant(
-			(Math.cos(locationEvent.w) * distacne) + locationEvent.loc.x,
-			(Math.sin(locationEvent.w) * distacne) + locationEvent.loc.y,
-			locationEvent.loc.z + zOffset,
-			locationEvent.w
+			(Math.cos(pos.w) * distacne) + pos.loc.x,
+			(Math.sin(pos.w) * distacne) + pos.loc.y,
+			pos.loc.z + zOffset,
+			pos.w
 		);
+	}
+
+	function toTurnRate(value, fallback) {
+		if (typeof value === "string") value = value.trim() === "" ? NaN : Number(value);
+		return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 	}
 
 	function jsonRequire(data) {
@@ -2470,15 +2574,32 @@ module.exports = function ProxyMenu(mod) {
 		tryOne();
 	}
 
-	function bindHotkeys(categories) {
+	// Electron's register() returns false when the combo is taken (by another program, or by the
+	// Proxy Menu of a second game window): only combos registered here are kept, and later removed.
+	function registerHotkey(keybind, callback) {
+		if (!globalShortcut || !keybind) return false;
+		const registered = globalShortcut.register(keybind, () => {
+			try {
+				callback();
+			} catch (e) {
+				try {
+					mod.command.message(`Error running hotkey ${keybind}`);
+				} catch (_) {}
+				mod.error(e);
+			}
+		});
+		if (registered) keybinds.add(keybind);
+		return registered;
+	}
+
+	function bindHotkeys(categories, taken) {
 		Object.keys(categories).forEach(category =>
 			Object.keys(categories[category]).forEach(command => {
 				if (categories[category][command].keybind) {
 					try {
-						globalShortcut.register(categories[category][command].keybind, () =>
+						if (!registerHotkey(categories[category][command].keybind, () =>
 							mod.command.exec(categories[category][command].command)
-						);
-						keybinds.add(categories[category][command].keybind);
+						) && globalShortcut) taken.push(categories[category][command].keybind);
 					} catch (e) {}
 				}
 			})
@@ -2505,15 +2626,17 @@ module.exports = function ProxyMenu(mod) {
 	}
 
 	this.saveState = () => ({
-		premiumAvailable
+		premiumAvailable,
+		locationBookSlot
 	});
 
 	this.loadState = state => {
 		premiumAvailable = state.premiumAvailable;
+		locationBookSlot = state.locationBookSlot || null;
 	};
 
 	this.destructor = () => {
-		keybinds.forEach(keybind => globalShortcut.unregister(keybind));
+		if (globalShortcut) keybinds.forEach(keybind => globalShortcut.unregister(keybind));
 		mod.command.remove(COMMAND);
 		if (changeZoneEvent) {
 			mod.game.me.off("change_zone", changeZoneEvent);

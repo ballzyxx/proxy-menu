@@ -419,10 +419,24 @@ const DefaultSettings = {
 
 };
 
+// A fresh copy each time: the mod changes its settings object, and that must never change the defaults.
+function defaults() {
+	return JSON.parse(JSON.stringify(DefaultSettings));
+}
+
+// Saved data the defaults can't describe is kept as it is: keys the defaults don't have, and
+// per-server lists whose default is empty ({} or []), like shopByServer and dungeonsByServer.
+function keepSaved(defaultValue, savedValue) {
+	if (defaultValue === undefined) return true;
+	if (Array.isArray(defaultValue)) return defaultValue.length === 0 && Array.isArray(savedValue);
+	return defaultValue !== null && typeof defaultValue === "object" && Object.keys(defaultValue).length === 0 &&
+		savedValue !== null && typeof savedValue === "object" && !Array.isArray(savedValue);
+}
+
 // Settings Migrator Extended v2.1
 module.exports = function MigrateSettings(from_ver, to_ver, settings) {
-	if (from_ver === undefined) return { ...DefaultSettings, ...settings };
-	else if (from_ver === null) return DefaultSettings;
+	if (from_ver === undefined) return { ...defaults(), ...settings };
+	else if (from_ver === null) return defaults();
 	else {
 		from_ver = Number(from_ver);
 		to_ver = Number(to_ver);
@@ -433,10 +447,12 @@ module.exports = function MigrateSettings(from_ver, to_ver, settings) {
 		}
 
 		const oldsettings = settings;
-		settings = Object.assign(DefaultSettings, {});
+		settings = defaults();
 
 		for (const option in oldsettings) {
-			if (settings[option] !== undefined) {
+			if (keepSaved(settings[option], oldsettings[option])) {
+				settings[option] = oldsettings[option];
+			} else {
 				settings[option] = MigrateOption(settings[option], oldsettings[option], ["value", "gameId"]);
 			}
 		}
