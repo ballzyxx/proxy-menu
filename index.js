@@ -1355,8 +1355,42 @@ module.exports = function ProxyMenu(mod) {
 			lasttimemoved = Date.now();
 	});
 
-	mod.hook("C_RETURN_TO_LOBBY", "raw", () => {
-		if (Date.now() - lasttimemoved >= 3600000) return false;
+	// Flying counts as moving (type 0 = hovering in place does not).
+	try {
+		mod.hook("C_PLAYER_FLYING_LOCATION", 4, event => {
+			if (event.type !== 0)
+				lasttimemoved = Date.now();
+		});
+	} catch (_) {}
+
+	// A new character starts with a fresh idle timer.
+	let lobbyBlockedAt = 0;
+	onEnterGame(() => {
+		lasttimemoved = Date.now();
+		lobbyBlockedAt = 0;
+	});
+
+	// Blocks the game's own return to character select after 1 hour without moving (the client's AFK logout).
+	// A second "Change character" click 1-30 s after a blocked one goes through, so you can still switch.
+	// Same rule as AFKer, collect-event-rewards and Rootbeer: the hook also sees clicks another mod already
+	// blocked (silenced: null), so one second click is enough for all of them, and only the first mod that
+	// blocks prints a message.
+	mod.hook("C_RETURN_TO_LOBBY", "raw", { filter: { silenced: null } }, (code, data) => {
+		const now = Date.now();
+		const last = lobbyBlockedAt;
+		if (data.$silenced) {
+			lobbyBlockedAt = now;
+			return;
+		}
+		if (now - lasttimemoved < 3600000) return;
+		if (last && now - last >= 1000 && now - last <= 30000) {
+			lobbyBlockedAt = 0;
+			return;
+		}
+		lobbyBlockedAt = now;
+		if (!last || now - last > 30000)
+			mod.command.message("Proxy Menu blocked the return to character select (no movement for 1 hour). Move, or click it again within 30 seconds to go.");
+		return false;
 	});
 
 	const commands = {
